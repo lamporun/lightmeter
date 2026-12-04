@@ -18,6 +18,7 @@ type ledgerRow struct {
 	prompt, cached, completion sql.NullInt64
 	total                      sql.NullInt64
 	inRate, outRate, permille  sql.NullInt64
+	reserved, settle           sql.NullInt64
 }
 
 // ledgerRows reads the token's usage_events rows in order.
@@ -28,7 +29,7 @@ func ledgerRows(t *testing.T, s *SQLiteStore, tokenID string) []ledgerRow {
 		SELECT tokens, remaining_tokens, source, prompt_tokens,
 			cached_tokens, completion_tokens, total_tokens,
 			input_msat_per_ktok, output_msat_per_ktok,
-			cached_input_permille
+			cached_input_permille, reserved_estimate, settle_estimate
 		FROM usage_events WHERE token_id = ? ORDER BY id`, tokenID)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -39,7 +40,7 @@ func ledgerRows(t *testing.T, s *SQLiteStore, tokenID string) []ledgerRow {
 		require.NoError(t, rows.Scan(
 			&r.tokens, &r.remaining, &r.source, &r.prompt,
 			&r.cached, &r.completion, &r.total, &r.inRate,
-			&r.outRate, &r.permille,
+			&r.outRate, &r.permille, &r.reserved, &r.settle,
 		))
 		out = append(out, r)
 	}
@@ -79,8 +80,10 @@ func TestUsageLedger(t *testing.T) {
 	require.NoError(t, err)
 
 	_, _, err = s.DebitUsage("token", 0, meterd.UsageRecord{
-		Tokens: 100,
-		Source: meterd.UsageEstimate,
+		Tokens:           100,
+		Source:           meterd.UsageEstimate,
+		ReservedEstimate: 250,
+		SettleEstimate:   100,
 	})
 	require.NoError(t, err)
 
@@ -97,9 +100,14 @@ func TestUsageLedger(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// An empty debit writes no row, as before.
+	// An empty debit writes no row, as before, and a response that
+	// debited nothing is always empty.
 	_, _, err = s.DebitUsage("token", 0, meterd.UsageRecord{
 		Source: meterd.UsageEstimate,
+	})
+	require.NoError(t, err)
+	_, _, err = s.DebitUsage("token", 0, meterd.UsageRecord{
+		Source: meterd.UsageNone,
 	})
 	require.NoError(t, err)
 
@@ -128,6 +136,9 @@ func TestUsageLedger(t *testing.T) {
 	require.Equal(t, "estimate", estimate.source.String)
 	require.False(t, estimate.prompt.Valid)
 	require.False(t, estimate.total.Valid)
+	require.EqualValues(t, 250, estimate.reserved.Int64)
+	require.EqualValues(t, 100, estimate.settle.Int64)
+	require.False(t, split.reserved.Valid)
 
 	plain := rows[3]
 	require.False(t, plain.source.Valid)

@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS provider_events (
 // by earlier versions gain them without losing a row. All are nullable: rows
 // written before the migration, or without a usage record, leave them empty.
 var usageEventColumns = []struct{ name, decl string }{
-	// source is how the debit was determined: split, total or estimate.
+	// source is how the debit was determined: split, total, estimate or
+	// none.
 	{"source", "TEXT"},
 	{"prompt_tokens", "INTEGER"},
 	{"cached_tokens", "INTEGER"},
@@ -82,6 +83,12 @@ var usageEventColumns = []struct{ name, decl string }{
 
 	// remaining_tokens is the bundle balance right after the debit.
 	{"remaining_tokens", "INTEGER"},
+
+	// The authorization's estimates, for a debit settled at the estimate:
+	// tokens is the smaller of the two, or reserved_estimate when
+	// settle_estimate is 0.
+	{"reserved_estimate", "INTEGER"},
+	{"settle_estimate", "INTEGER"},
 }
 
 // migrate adds the usage ledger columns missing from usage_events.
@@ -692,12 +699,13 @@ func (s *SQLiteStore) debit(tokenID string, tokens, releaseEstimate int64,
 			token_id, model, tokens, created_at, remaining_tokens,
 			source, prompt_tokens, cached_tokens,
 			completion_tokens, total_tokens, input_msat_per_ktok,
-			output_msat_per_ktok, cached_input_permille
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			output_msat_per_ktok, cached_input_permille,
+			reserved_estimate, settle_estimate
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tokenID, b.Model, tokens, time.Now().Unix(),
 		b.RemainingTokens, cols.source, cols.prompt, cols.cached,
 		cols.completion, cols.total, cols.inRate, cols.outRate,
-		cols.cachedPermille,
+		cols.cachedPermille, cols.reserved, cols.settle,
 	)
 	if err != nil {
 		return meterd.Bundle{}, false, err
@@ -717,6 +725,7 @@ type ledgerColumns struct {
 	prompt, cached, completion      any
 	total                           any
 	inRate, outRate, cachedPermille any
+	reserved, settle                any
 }
 
 // usageColumns maps a usage record onto the ledger columns. A nil record, a
@@ -741,6 +750,10 @@ func usageColumns(u *meterd.UsageRecord) ledgerColumns {
 
 	case meterd.UsageTotal:
 		cols.total = u.TotalTokens
+
+	case meterd.UsageEstimate:
+		cols.reserved = u.ReservedEstimate
+		cols.settle = u.SettleEstimate
 	}
 
 	return cols
